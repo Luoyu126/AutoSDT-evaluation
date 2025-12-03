@@ -4,7 +4,12 @@
 
 ## 仓库结构
 - AutoSDT_5k.json：主数据集文件，共 5148 条样本。
-- eval_claude_autosdt.py：评测主脚本（加载数据、构建提示、调用模型、抽取代码、执行比较、写入结果）。
+- eval_main.py：评测入口脚本（命令行参数解析，调用核心评测流程）。
+- autosdt_eval/：模块化评测代码包
+  - anthropic_client.py：Anthropic API 客户端封装
+  - prompting.py：提示词构建
+  - utils.py：通用工具（IO、代码块抽取、执行与哈希比较等）
+  - evaluator.py：核心评测循环（加载数据、调用模型、保存代码、执行比较、写入结果）
 - test.py：数据读取示例。
 - .gitignore：忽略 pred_results、__pycache__ 等。
 
