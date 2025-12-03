@@ -3,6 +3,9 @@ import re
 import json
 import time
 import argparse
+import subprocess
+import hashlib
+import sys
 from typing import List, Dict, Any, Optional, Tuple
 
 try:
@@ -105,6 +108,32 @@ def save_text(path: str, text: str) -> None:
         f.write(text)
 
 
+def _safe_run_python(code_path: str, workdir: str, timeout: int = 60) -> Tuple[int, str, str]:
+    """Run a Python script in a subprocess, capture return code, stdout, stderr."""
+    try:
+        res = subprocess.run(
+            [sys.executable, code_path],
+            cwd=workdir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            text=True,
+        )
+        return res.returncode, res.stdout, res.stderr
+    except subprocess.TimeoutExpired as e:
+        return -2, e.stdout or "", f"TimeoutExpired: {e}"
+    except Exception as e:
+        return -1, "", f"Exception: {e}"
+
+
+def file_hash(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.md5(f.read()).hexdigest()
+    except Exception:
+        return ""
+
+
 def evaluate(
     dataset_path: str,
     output_dir: str,
@@ -130,6 +159,8 @@ def evaluate(
     ensure_dir(output_dir)
     gen_dir = os.path.join(output_dir, "generated")
     ensure_dir(gen_dir)
+    ref_dir = os.path.join(output_dir, "reference")
+    ensure_dir(ref_dir)
 
     results_csv = os.path.join(output_dir, "claude_code_results.csv")
 
@@ -139,7 +170,7 @@ def evaluate(
 
     # CSV header
     header = (
-        "index,discipline,has_code_block,first_block_lang,gen_chars,ref_chars,match_ratio,gen_code_path,prompt_chars\n"
+        "index,discipline,has_code_block,first_block_lang,gen_chars,ref_chars,match_ratio,gen_code_path,prompt_chars,gen_rc,ref_rc,out_match,produced_files_match\n"
     )
     with open(results_csv, "w", encoding="utf-8") as fcsv:
         fcsv.write(header)
@@ -176,15 +207,46 @@ def evaluate(
             ref_chars = len(ref_code or "")
             match_ratio = sequence_match_ratio(gen_code or "", ref_code or "") if (gen_code and ref_code) else 0.0
 
+            # Save generated and reference code
             gen_code_path = os.path.join(gen_dir, f"item_{idx:05d}.py")
-            if gen_code:
-                save_text(gen_code_path, gen_code)
-            else:
-                # Save empty for traceability
-                save_text(gen_code_path, "")
+            ref_code_path = os.path.join(ref_dir, f"item_{idx:05d}_ref.py")
+            save_text(gen_code_path, gen_code or "")
+            save_text(ref_code_path, ref_code or "")
 
+            # Execute both codes in isolated working dirs
+            run_base = os.path.join(output_dir, "runs")
+            ensure_dir(run_base)
+            run_gen_dir = os.path.join(run_base, f"item_{idx:05d}_gen")
+            run_ref_dir = os.path.join(run_base, f"item_{idx:05d}_ref")
+            ensure_dir(run_gen_dir)
+            ensure_dir(run_ref_dir)
+
+            gen_rc, gen_out, gen_err = _safe_run_python(gen_code_path, workdir=run_gen_dir)
+            ref_rc, ref_out, ref_err = _safe_run_python(ref_code_path, workdir=run_ref_dir)
+
+            # Compare standard outputs and produced files (simple hashes)
+            out_match = 1 if (gen_out.strip() == ref_out.strip() and gen_rc == 0 and ref_rc == 0) else 0
+
+            produced_files_match = 0
+            try:
+                # Compare files in each workdir by name and content hash
+                gen_files = sorted([p for p in os.listdir(run_gen_dir) if os.path.isfile(os.path.join(run_gen_dir, p))])
+                ref_files = sorted([p for p in os.listdir(run_ref_dir) if os.path.isfile(os.path.join(run_ref_dir, p))])
+                if gen_files and ref_files and gen_files == ref_files:
+                    hashes_equal = all(
+                        file_hash(os.path.join(run_gen_dir, p)) == file_hash(os.path.join(run_ref_dir, p))
+                        for p in gen_files
+                    )
+                    produced_files_match = 1 if hashes_equal else 0
+                elif not gen_files and not ref_files:
+                    produced_files_match = 1  # neither produced files
+            except Exception:
+                produced_files_match = 0
+
+            # Write CSV line with execution metrics
             fcsv.write(
-                f"{idx},{discipline},{has_block},{first_lang},{gen_chars},{ref_chars},{match_ratio:.4f},{gen_code_path},{len(prompt)}\n"
+                f"{idx},{discipline},{has_block},{first_lang},{gen_chars},{ref_chars},{match_ratio:.4f},{gen_code_path},{len(prompt)}" \
+                f",{gen_rc},{ref_rc},{out_match},{produced_files_match}\n"
             )
 
     return results_csv
