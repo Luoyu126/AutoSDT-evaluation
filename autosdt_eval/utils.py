@@ -22,14 +22,15 @@ def save_text(path: str, text: str) -> None:
         f.write(text)
 
 
-def extract_code_blocks(text: str) -> List[Tuple[str, Optional[str]]]:
+def extract_code_block(text: str) -> str:
     pattern = re.compile(r"```([a-zA-Z0-9_-]+)?\n(.*?)```", re.DOTALL)
-    blocks: List[Tuple[str, Optional[str]]] = []
-    for m in pattern.finditer(text):
-        lang = m.group(1)
-        code = m.group(2).strip()
-        blocks.append((code, lang.strip() if lang else None))
-    return blocks
+    block = ""
+    matches = pattern.findall(text)
+    if matches:
+        # 取第一个代码块
+        lang, code = matches[0]
+        block = code.strip()
+    return block
 
 
 def normalize_code_fence(text: str) -> str:

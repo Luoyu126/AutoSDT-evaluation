@@ -26,7 +26,7 @@ class ClaudeEngine:
             raise RuntimeError("anthropic 包未安装，请先 `pip install anthropic`")
         self.client = anthropic.Anthropic(api_key=api_key, base_url=base_url)
 
-    def respond(self, user_prompt: str, temperature: float = 0.1, max_tokens: int = 4096) -> str:
+    def respond(self, user_prompt: str, temperature: float = 0.2, max_tokens: int = 4096) -> str:
         try:
             resp = self.client.messages.create(
                 model=self.model,
@@ -34,7 +34,7 @@ class ClaudeEngine:
                 temperature=temperature,
                 messages=[{"role": "user", "content": user_prompt}],
             )
-            return resp.content[0].text if resp and resp.content else ""
+            return resp.content[0].text
         except Exception as e:
             print(f"Claude API 调用出错: {e}")
             return ""

@@ -1,11 +1,7 @@
 import os
 import time
 from typing import List, Dict, Any, Optional
-
-try:
-    from tqdm import tqdm  # type: ignore
-except Exception:
-    tqdm = None
+import tqdm
 
 from .anthropic_client import ClaudeEngine, DEFAULT_MODEL
 from .prompting import build_prompt
@@ -27,38 +23,44 @@ def evaluate(
     model_name: str = DEFAULT_MODEL,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
-    temperature: float = 0.1,
+    temperature: float = 0.2,
     max_items: Optional[int] = None,
     discipline_filter: Optional[List[str]] = None,
-    dry_run: bool = False,
     sleep_secs: float = 0.5,
 ) -> str:
+    # 加载数据集
     data = load_autosdt(dataset_path)
     if discipline_filter:
         data = [d for d in data if d.get("discipline") in set(discipline_filter)]
     if max_items is not None:
         data = data[:max_items]
 
+    # 顶层目录
     ensure_dir(output_dir)
+    # 生成代码目录
     gen_dir = os.path.join(output_dir, "generated")
     ensure_dir(gen_dir)
+    # 参考代码目录
     ref_dir = os.path.join(output_dir, "reference")
     ensure_dir(ref_dir)
-
+    # 结果CSV路径
     results_csv = os.path.join(output_dir, "claude_code_results.csv")
 
     engine = None
     if not dry_run:
         engine = ClaudeEngine(model_name, api_key=api_key, base_url=base_url)
 
+    # 定义CSV表头
     header = (
-        "index,discipline,has_code_block,first_block_lang,gen_chars,ref_chars,match_ratio,gen_code_path,prompt_chars,gen_rc,ref_rc,out_match,produced_files_match\n"
+        "index,discipline,gen_chars,ref_chars,match_ratio,gen_code_path,gen_rc,ref_rc,out_match,produced_files_match\n"
     )
+
     with open(results_csv, "w", encoding="utf-8") as fcsv:
         fcsv.write(header)
         iterator = data
-        if tqdm is not None:
-            iterator = tqdm(iterator, desc="Evaluating", unit="item")
+        # 使用 tqdm 显示进度条
+        iterator = tqdm(iterator, desc="Evaluating", unit="item")
+
         for idx, item in enumerate(iterator):
             instruction = item.get("instruction", "")
             user_input = item.get("input", "")
@@ -66,30 +68,25 @@ def evaluate(
             discipline = item.get("discipline", "")
 
             prompt = build_prompt(instruction, user_input)
+
             gen_text = ""
-            if dry_run:
-                gen_text = ""
-            else:
-                gen_text = engine.respond(prompt, temperature=temperature)
-                time.sleep(sleep_secs)
+            gen_text = engine.respond(prompt, temperature=temperature)
+            time.sleep(sleep_secs)
 
-            gen_blocks = extract_code_blocks(gen_text) if gen_text else []
-            ref_blocks = extract_code_blocks(ref_output) if ref_output else []
-
-            has_block = 1 if gen_blocks else 0
-            first_lang = gen_blocks[0][1] if gen_blocks else ""
-
-            gen_code = gen_blocks[0][0] if gen_blocks else gen_text
-            ref_code = ref_blocks[0][0] if ref_blocks else normalize_code_fence(ref_output)
+            # 这里根据prompt返回的代码是```python\n代码```这样封装的
+            gen_block = extract_code_block(gen_text) if gen_text else []
+            ref_block = extract_code_block(ref_output) if ref_output else []
 
             gen_chars = len(gen_code or "")
             ref_chars = len(ref_code or "")
-            match_ratio = sequence_match_ratio(gen_code or "", ref_code or "") if (gen_code and ref_code) else 0.0
+
+            # 比较代码相似度
+            match_ratio = sequence_match_ratio(gen_code, ref_code) if (gen_code and ref_code) else 0.0
 
             gen_code_path = os.path.join(gen_dir, f"item_{idx:05d}.py")
             ref_code_path = os.path.join(ref_dir, f"item_{idx:05d}_ref.py")
-            save_text(gen_code_path, gen_code or "")
-            save_text(ref_code_path, ref_code or "")
+            save_text(gen_code_path, gen_code)
+            save_text(ref_code_path, ref_code)
 
             run_base = os.path.join(output_dir, "runs")
             ensure_dir(run_base)
